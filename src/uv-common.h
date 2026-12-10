@@ -490,6 +490,8 @@ struct uv__loop_internal_fields_s {
   struct uv__fork_queue_s* check_io_queues;
   struct uv__fork_queue_s* idle_io_queues;
   struct uv__fork_queue_s* process_wait_queues;
+  struct uv__fork_queue_s* work_done_queues;
+  unsigned int work_in_flight;
 # endif
 #endif
 #ifdef __linux__
