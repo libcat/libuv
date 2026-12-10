@@ -528,6 +528,7 @@ int uv_crun(uv_loop_t* loop) {
 
     uv__metrics_inc_loop_count(loop);
 
+    uv__update_time(loop);
     uv__io_poll(loop, uv__backend_timeout(loop));
 
     /* Process immediate callbacks (e.g. write_cb) a small fixed number of
