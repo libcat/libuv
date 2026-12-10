@@ -36,6 +36,7 @@
 # define putenv _putenv
 # define close _close
 #else
+# include <limits.h>
 # include <unistd.h>
 # include <sys/wait.h>
 #endif
@@ -226,6 +227,110 @@ TEST_IMPL(spawn_fails_check_for_waitpid_cleanup) {
   uv_close((uv_handle_t*) &process, NULL);
   ASSERT_OK(uv_run(uv_default_loop(), UV_RUN_DEFAULT));
 
+  MAKE_VALGRIND_HAPPY(uv_default_loop());
+  return 0;
+}
+
+
+static void count_handle_cb(uv_handle_t* handle, void* arg) {
+  (*(int*) arg)++;
+}
+
+
+/* A spawn that fails while it sets up the child's stdio leaves the process
+ * handle in the loop's handle queue, so that uv_close(), which is required
+ * after a failed spawn too, takes it off exactly once, also with handles
+ * initialized before and after it. */
+TEST_IMPL(spawn_fails_stdio_close) {
+  uv_loop_t* loop;
+  uv_timer_t before;
+  uv_timer_t after;
+  uv_tcp_t not_a_pipe;
+  uv_stdio_container_t stdio[2];
+  int walked;
+
+  loop = uv_default_loop();
+  ASSERT_OK(uv_timer_init(loop, &before));
+  ASSERT_OK(uv_tcp_init(loop, &not_a_pipe));
+
+  init_process_options("", fail_cb);
+  options.stdio = stdio;
+  options.stdio[0].flags = UV_IGNORE;
+  options.stdio[1].flags = UV_CREATE_PIPE | UV_WRITABLE_PIPE;
+  options.stdio[1].data.stream = (uv_stream_t*) &not_a_pipe;
+  options.stdio_count = 2;
+
+  ASSERT_EQ(UV_EINVAL, uv_spawn(loop, &process, &options));
+  uv_close((uv_handle_t*) &process, NULL);
+  ASSERT_OK(uv_timer_init(loop, &after));
+  uv_close((uv_handle_t*) &not_a_pipe, NULL);
+  ASSERT_OK(uv_run(loop, UV_RUN_DEFAULT));
+
+  walked = 0;
+  uv_walk(loop, count_handle_cb, &walked);
+  ASSERT_EQ(2, walked);
+
+  uv_close((uv_handle_t*) &before, NULL);
+  uv_close((uv_handle_t*) &after, NULL);
+  ASSERT_OK(uv_run(loop, UV_RUN_DEFAULT));
+
+  MAKE_VALGRIND_HAPPY(loop);
+  return 0;
+}
+
+
+/* When every PATH entry is at least PATH_MAX bytes long, uv_spawn() must
+ * return a negative error code rather than a positive value. */
+TEST_IMPL(spawn_fails_long_path_entry) {
+  char* env[2];
+  char* path;
+  size_t path_len;
+  int r;
+
+#ifdef PATH_MAX
+  path_len = PATH_MAX;
+#else
+  path_len = 8192;
+#endif
+
+  /* Room for "PATH=" + <path_len> + ":" + <path_len + 1> + NUL. */
+  path = malloc(5 + path_len + 1 + (path_len + 1) + 1);
+  ASSERT_NOT_NULL(path);
+
+  /* Single PATH entry of length PATH_MAX. */
+  memcpy(path, "PATH=", 5);
+  memset(path + 5, 'a', path_len);
+  path[5 + path_len] = '\0';
+
+  env[0] = path;
+  env[1] = NULL;
+
+  init_process_options("", fail_cb);
+  options.file = options.args[0] = "program-that-had-better-not-exist";
+  options.env = env;
+
+  /* uv__spawn_resolve_and_spawn() skips entries >= PATH_MAX and returns
+   * UV_ENOENT; the fork()/execvp() fallback may return UV_ENAMETOOLONG. */
+  r = uv_spawn(uv_default_loop(), &process, &options);
+  ASSERT_LT(r, 0);
+  ASSERT(r == UV_ENOENT || r == UV_ENAMETOOLONG);
+  ASSERT_OK(uv_is_active((uv_handle_t*) &process));
+  uv_close((uv_handle_t*) &process, NULL);
+  ASSERT_OK(uv_run(uv_default_loop(), UV_RUN_DEFAULT));
+
+  /* Multiple PATH entries, all >= PATH_MAX. */
+  path[5 + path_len] = ':';
+  memset(path + 5 + path_len + 1, 'a', path_len + 1);
+  path[5 + path_len * 2 + 2] = '\0';
+
+  r = uv_spawn(uv_default_loop(), &process, &options);
+  ASSERT_LT(r, 0);
+  ASSERT(r == UV_ENOENT || r == UV_ENAMETOOLONG);
+  ASSERT_OK(uv_is_active((uv_handle_t*) &process));
+  uv_close((uv_handle_t*) &process, NULL);
+  ASSERT_OK(uv_run(uv_default_loop(), UV_RUN_DEFAULT));
+
+  free(path);
   MAKE_VALGRIND_HAPPY(uv_default_loop());
   return 0;
 }
@@ -1399,6 +1504,37 @@ TEST_IMPL(spawn_detect_pipe_name_collisions_on_windows) {
     CloseHandle(pipe_handle);
   if (pipe_handle_local != INVALID_HANDLE_VALUE)
     CloseHandle(pipe_handle_local);
+
+  MAKE_VALGRIND_HAPPY(uv_default_loop());
+  return 0;
+}
+
+
+TEST_IMPL(spawn_job_on_windows) {
+  HANDLE child;
+  BOOL in_job;
+
+  init_process_options("spawn_helper4", fail_cb);
+  ASSERT_OK(uv_spawn(uv_default_loop(), &process, &options));
+
+  /* The child is in a job of its own; we aren't in it. */
+  ASSERT_NOT_NULL(process.job_handle);
+  ASSERT(IsProcessInJob(GetCurrentProcess(), process.job_handle, &in_job));
+  ASSERT(!in_job);
+
+  child = OpenProcess(SYNCHRONIZE | PROCESS_TERMINATE, FALSE, process.pid);
+  ASSERT_NOT_NULL(child);
+
+  uv_close((uv_handle_t*) &process, close_cb);
+  ASSERT_OK(uv_run(uv_default_loop(), UV_RUN_DEFAULT));
+  ASSERT_EQ(1, close_cb_called);
+
+  /* Closing the handle must not kill the child. */
+  ASSERT_EQ(WAIT_TIMEOUT, WaitForSingleObject(child, 100));
+
+  ASSERT(TerminateProcess(child, 1));
+  ASSERT_EQ(WAIT_OBJECT_0, WaitForSingleObject(child, INFINITE));
+  CloseHandle(child);
 
   MAKE_VALGRIND_HAPPY(uv_default_loop());
   return 0;
