@@ -169,8 +169,14 @@ void uv__run_timers(uv_loop_t* loop) {
   uv_timer_t* handle;
   struct uv__queue* queue_node;
   struct uv__queue ready_queue;
+#ifdef HAVE_LIBCAT
+  struct uv__queue deferred_queue;
+#endif
 
   uv__queue_init(&ready_queue);
+#ifdef HAVE_LIBCAT
+  uv__queue_init(&deferred_queue);
+#endif
 
   for (;;) {
     heap_node = heap_min(timer_heap(loop));
@@ -183,13 +189,29 @@ void uv__run_timers(uv_loop_t* loop) {
 
 #ifdef HAVE_LIBCAT
     /* must be triggered in the next round */
-    if (handle->round == loop->round)
-      break;
+    if (handle->round == loop->round) {
+      heap_remove(timer_heap(loop),
+                  (struct heap_node*) &handle->node.heap,
+                  timer_less_than);
+      uv__queue_insert_tail(&deferred_queue, &handle->node.queue);
+      continue;
+    }
 #endif
 
     uv_timer_stop(handle);
     uv__queue_insert_tail(&ready_queue, &handle->node.queue);
   }
+
+#ifdef HAVE_LIBCAT
+  while (!uv__queue_empty(&deferred_queue)) {
+    queue_node = uv__queue_head(&deferred_queue);
+    uv__queue_remove(queue_node);
+    handle = container_of(queue_node, uv_timer_t, node.queue);
+    heap_insert(timer_heap(loop),
+                (struct heap_node*) &handle->node.heap,
+                timer_less_than);
+  }
+#endif
 
   while (!uv__queue_empty(&ready_queue)) {
     queue_node = uv__queue_head(&ready_queue);
