@@ -740,6 +740,9 @@ int uv__platform_loop_init(uv_loop_t* loop) {
 int uv__io_fork(uv_loop_t* loop) {
   int err;
   struct watcher_list* root;
+#ifdef HAVE_LIBCAT
+  uv__loop_internal_fields_t* lfields;
+#endif
 
   root = uv__inotify_watchers(loop)->rbh_root;
 
@@ -748,6 +751,15 @@ int uv__io_fork(uv_loop_t* loop) {
 
   /* TODO(bnoordhuis) Loses items from the submission and completion rings. */
   uv__platform_loop_delete(loop);
+#ifdef HAVE_LIBCAT
+  lfields = uv__get_internal_fields(loop);
+  lfields->inv = NULL;
+  if (lfields->iou.in_flight > 0) {
+    assert(loop->active_reqs.count >= lfields->iou.in_flight);
+    loop->active_reqs.count -= lfields->iou.in_flight;
+    lfields->iou.in_flight = 0;
+  }
+#endif
 
   err = uv__platform_loop_init(loop);
   if (err)
@@ -1271,6 +1283,13 @@ static void uv__poll_io_uring(uv_loop_t* loop, struct uv__iou* iou) {
   uint32_t flags;
   int nevents;
   int rc;
+#ifdef HAVE_LIBCAT
+  uv__loop_internal_fields_t* lfields;
+  uint64_t fork_generation;
+
+  lfields = uv__get_internal_fields(loop);
+  fork_generation = lfields->fork_generation;
+#endif
 
   head = *iou->cqhead;
   tail = atomic_load_explicit((_Atomic uint32_t*) iou->cqtail,
@@ -1310,6 +1329,10 @@ static void uv__poll_io_uring(uv_loop_t* loop, struct uv__iou* iou) {
 
     uv__metrics_update_idle_time(loop);
     req->cb(req);
+#ifdef HAVE_LIBCAT
+    if (lfields->fork_generation != fork_generation)
+      return;
+#endif
     nevents++;
   }
 
@@ -1472,8 +1495,14 @@ void uv__io_poll(uv_loop_t* loop, int timeout) {
   int i;
   int user_timeout;
   int reset_timeout;
+#ifdef HAVE_LIBCAT
+  uint64_t fork_generation;
+#endif
 
   lfields = uv__get_internal_fields(loop);
+#ifdef HAVE_LIBCAT
+  fork_generation = lfields->fork_generation;
+#endif
   ctl = &lfields->ctl;
   iou = &lfields->iou;
 
@@ -1596,6 +1625,12 @@ void uv__io_poll(uv_loop_t* loop, int timeout) {
 
       if (fd == iou->ringfd) {
         uv__poll_io_uring(loop, iou);
+#ifdef HAVE_LIBCAT
+        if (lfields->fork_generation != fork_generation) {
+          lfields->inv = NULL;
+          return;
+        }
+#endif
         have_iou_events = 1;
         continue;
       }
@@ -1635,6 +1670,12 @@ void uv__io_poll(uv_loop_t* loop, int timeout) {
         } else {
           uv__metrics_update_idle_time(loop);
           uv__io_cb(loop, w, pe->events);
+#ifdef HAVE_LIBCAT
+          if (lfields->fork_generation != fork_generation) {
+            lfields->inv = NULL;
+            return;
+          }
+#endif
         }
 
         nevents++;
@@ -1651,6 +1692,12 @@ void uv__io_poll(uv_loop_t* loop, int timeout) {
     if (have_signals != 0) {
       uv__metrics_update_idle_time(loop);
       uv__signal_event(loop, &loop->signal_io_watcher, POLLIN);
+#ifdef HAVE_LIBCAT
+      if (lfields->fork_generation != fork_generation) {
+        lfields->inv = NULL;
+        return;
+      }
+#endif
     }
 
     lfields->inv = NULL;

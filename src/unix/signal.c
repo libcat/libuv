@@ -441,6 +441,11 @@ void uv__signal_event(uv_loop_t* loop, uv__io_t* w, unsigned int events) {
   char buf[sizeof(uv__signal_msg_t) * 32];
   size_t bytes, end, i;
   int r;
+#ifdef HAVE_LIBCAT
+  uint64_t fork_generation;
+
+  fork_generation = uv__get_internal_fields(loop)->fork_generation;
+#endif
 
   bytes = 0;
   end = 0;
@@ -479,6 +484,13 @@ void uv__signal_event(uv_loop_t* loop, uv__io_t* w, unsigned int events) {
       if (msg->signum == handle->signum) {
         assert(!(handle->flags & UV_HANDLE_CLOSING));
         handle->signal_cb(handle, handle->signum);
+#ifdef HAVE_LIBCAT
+        if (uv__get_internal_fields(loop)->fork_generation != fork_generation) {
+          if (handle->flags & UV_SIGNAL_ONE_SHOT)
+            uv__signal_stop(handle);
+          return;
+        }
+#endif
       }
 
       handle->dispatched_signals++;

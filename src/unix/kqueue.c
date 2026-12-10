@@ -92,6 +92,12 @@ static _Atomic int uv__has_forked_with_cfrunloop;
 int uv__io_fork(uv_loop_t* loop) {
   int err;
   loop->backend_fd = -1;
+#ifdef HAVE_LIBCAT
+  if (loop->watchers != NULL) {
+    loop->watchers[loop->nwatchers] = NULL;
+    loop->watchers[loop->nwatchers + 1] = NULL;
+  }
+#endif
   err = uv__kqueue_init(loop);
   if (err)
     return err;
@@ -207,6 +213,9 @@ void uv__io_poll(uv_loop_t* loop, int timeout) {
   int i;
   int user_timeout;
   int reset_timeout;
+#ifdef HAVE_LIBCAT
+  uint64_t fork_generation;
+#endif
 
   if (loop->nfds == 0) {
     assert(uv__queue_empty(&loop->watcher_queue));
@@ -214,6 +223,9 @@ void uv__io_poll(uv_loop_t* loop, int timeout) {
   }
 
   lfields = uv__get_internal_fields(loop);
+#ifdef HAVE_LIBCAT
+  fork_generation = lfields->fork_generation;
+#endif
   nevents = 0;
 
   while (!uv__queue_empty(&loop->watcher_queue)) {
@@ -379,6 +391,13 @@ void uv__io_poll(uv_loop_t* loop, int timeout) {
         assert(fd == w->fd);
         uv__metrics_update_idle_time(loop);
         uv__io_cb(loop, w, w->events);
+#ifdef HAVE_LIBCAT
+        if (lfields->fork_generation != fork_generation) {
+          loop->watchers[loop->nwatchers] = NULL;
+          loop->watchers[loop->nwatchers + 1] = NULL;
+          return;
+        }
+#endif
         nevents++;
         continue;
       }
@@ -389,6 +408,13 @@ void uv__io_poll(uv_loop_t* loop, int timeout) {
         assert(w->pevents == POLLIN);
         uv__metrics_update_idle_time(loop);
         uv__io_cb(loop, w, ev->fflags); /* XXX always uv__fs_event() */
+#ifdef HAVE_LIBCAT
+        if (lfields->fork_generation != fork_generation) {
+          loop->watchers[loop->nwatchers] = NULL;
+          loop->watchers[loop->nwatchers + 1] = NULL;
+          return;
+        }
+#endif
         nevents++;
         continue;
       }
@@ -438,6 +464,13 @@ void uv__io_poll(uv_loop_t* loop, int timeout) {
       } else {
         uv__metrics_update_idle_time(loop);
         uv__io_cb(loop, w, revents);
+#ifdef HAVE_LIBCAT
+        if (lfields->fork_generation != fork_generation) {
+          loop->watchers[loop->nwatchers] = NULL;
+          loop->watchers[loop->nwatchers + 1] = NULL;
+          return;
+        }
+#endif
       }
 
       nevents++;
@@ -446,6 +479,13 @@ void uv__io_poll(uv_loop_t* loop, int timeout) {
     if (loop->flags & UV_LOOP_REAP_CHILDREN) {
       loop->flags &= ~UV_LOOP_REAP_CHILDREN;
       uv__wait_children(loop);
+#ifdef HAVE_LIBCAT
+      if (lfields->fork_generation != fork_generation) {
+        loop->watchers[loop->nwatchers] = NULL;
+        loop->watchers[loop->nwatchers + 1] = NULL;
+        return;
+      }
+#endif
     }
 
     uv__metrics_inc_events(loop, nevents);
@@ -458,6 +498,13 @@ void uv__io_poll(uv_loop_t* loop, int timeout) {
     if (have_signals != 0) {
       uv__metrics_update_idle_time(loop);
       uv__signal_event(loop, &loop->signal_io_watcher, POLLIN);
+#ifdef HAVE_LIBCAT
+      if (lfields->fork_generation != fork_generation) {
+        loop->watchers[loop->nwatchers] = NULL;
+        loop->watchers[loop->nwatchers + 1] = NULL;
+        return;
+      }
+#endif
     }
 
     loop->watchers[loop->nwatchers] = NULL;

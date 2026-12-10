@@ -139,8 +139,17 @@ void uv__wait_children(uv_loop_t* loop) {
   struct uv__queue pending;
   struct uv__queue* q;
   struct uv__queue* h;
+#ifdef HAVE_LIBCAT
+  uv__loop_internal_fields_t* lfields;
+  struct uv__fork_queue_s fq;
+  uint64_t fork_generation;
 
+  lfields = uv__get_internal_fields(loop);
+  fork_generation = lfields->fork_generation;
+  uv__queue_move(&lfields->process_reaped_queue, &pending);
+#else
   uv__queue_init(&pending);
+#endif
 
   h = &loop->process_handles;
   q = uv__queue_head(h);
@@ -182,6 +191,34 @@ void uv__wait_children(uv_loop_t* loop) {
     uv__queue_insert_tail(&pending, &process->queue);
   }
 
+#ifdef HAVE_LIBCAT
+  fq.queue = &pending;
+  fq.prev = lfields->process_wait_queues;
+  lfields->process_wait_queues = &fq;
+  while (!uv__queue_empty(&pending)) {
+    q = uv__queue_head(&pending);
+    process = uv__queue_data(q, uv_process_t, queue);
+    uv__queue_remove(q);
+    uv__handle_stop(process);
+
+    if (process->exit_cb == NULL)
+      continue;
+
+    exit_status = 0;
+    if (WIFEXITED(process->status))
+      exit_status = WEXITSTATUS(process->status);
+
+    term_signal = 0;
+    if (WIFSIGNALED(process->status))
+      term_signal = WTERMSIG(process->status);
+
+    process->exit_cb(process, exit_status, term_signal);
+    if (lfields->fork_generation != fork_generation)
+      break;
+  }
+  if (lfields->process_wait_queues == &fq)
+    lfields->process_wait_queues = fq.prev;
+#else
   h = &pending;
   q = uv__queue_head(h);
   while (q != h) {
@@ -205,6 +242,7 @@ void uv__wait_children(uv_loop_t* loop) {
     process->exit_cb(process, exit_status, term_signal);
   }
   assert(uv__queue_empty(&pending));
+#endif
 }
 
 /*

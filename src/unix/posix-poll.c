@@ -147,6 +147,9 @@ void uv__io_poll(uv_loop_t* loop, int timeout) {
   int fd;
   int user_timeout;
   int reset_timeout;
+#ifdef HAVE_LIBCAT
+  uint64_t fork_generation;
+#endif
 
   if (loop->nfds == 0) {
     assert(uv__queue_empty(&loop->watcher_queue));
@@ -154,6 +157,9 @@ void uv__io_poll(uv_loop_t* loop, int timeout) {
   }
 
   lfields = uv__get_internal_fields(loop);
+#ifdef HAVE_LIBCAT
+  fork_generation = lfields->fork_generation;
+#endif
 
   /* Take queued watchers and add their fds to our poll fds array.  */
   while (!uv__queue_empty(&loop->watcher_queue)) {
@@ -272,6 +278,12 @@ void uv__io_poll(uv_loop_t* loop, int timeout) {
         } else {
           uv__metrics_update_idle_time(loop);
           uv__io_cb(loop, w, pe->revents);
+#ifdef HAVE_LIBCAT
+          if (lfields->fork_generation != fork_generation) {
+            loop->poll_fds_iterating = 0;
+            return;
+          }
+#endif
         }
 
         nevents++;
@@ -288,6 +300,12 @@ void uv__io_poll(uv_loop_t* loop, int timeout) {
     if (have_signals != 0) {
       uv__metrics_update_idle_time(loop);
       uv__signal_event(loop, &loop->signal_io_watcher, POLLIN);
+#ifdef HAVE_LIBCAT
+      if (lfields->fork_generation != fork_generation) {
+        loop->poll_fds_iterating = 0;
+        return;
+      }
+#endif
     }
 
     loop->poll_fds_iterating = 0;

@@ -413,6 +413,9 @@ static int uv__loop_alive(const uv_loop_t* loop) {
   return uv__has_active_handles(loop) ||
          uv__has_active_reqs(loop) ||
          !uv__queue_empty(&loop->pending_queue) ||
+#ifdef HAVE_LIBCAT
+         !uv__queue_empty(&uv__get_internal_fields(loop)->process_reaped_queue) ||
+#endif
          loop->closing_handles != NULL;
 }
 
@@ -422,6 +425,9 @@ static int uv__backend_timeout(const uv_loop_t* loop) {
       /* uv__loop_alive(loop) && */
       (uv__has_active_handles(loop) || uv__has_active_reqs(loop)) &&
       uv__queue_empty(&loop->pending_queue) &&
+#ifdef HAVE_LIBCAT
+      uv__queue_empty(&uv__get_internal_fields(loop)->process_reaped_queue) &&
+#endif
       uv__queue_empty(&loop->idle_handles) &&
       (loop->flags & UV_LOOP_REAP_CHILDREN) == 0 &&
       loop->closing_handles == NULL)
@@ -513,37 +519,61 @@ int uv_run(uv_loop_t* loop, uv_run_mode mode) {
 
 #ifdef HAVE_LIBCAT
 int uv_crun(uv_loop_t* loop) {
+  uv__loop_internal_fields_t* lfields;
+  uint64_t fork_generation;
   int r;
+
+  lfields = uv__get_internal_fields(loop);
 
   r = uv__loop_alive(loop);
   if (!r)
     uv__update_time(loop);
 
   while (r) {
+    fork_generation = lfields->fork_generation;
     loop->round++;
 
     uv__run_pending(loop);
+    if (lfields->fork_generation != fork_generation)
+      goto next_round;
+
     uv__run_idle(loop);
+    if (lfields->fork_generation != fork_generation)
+      goto next_round;
+
     uv__run_prepare(loop);
+    if (lfields->fork_generation != fork_generation)
+      goto next_round;
 
     uv__metrics_inc_loop_count(loop);
 
     uv__update_time(loop);
     uv__io_poll(loop, uv__backend_timeout(loop));
+    if (lfields->fork_generation != fork_generation)
+      goto next_round;
 
     /* Process immediate callbacks (e.g. write_cb) a small fixed number of
      * times to avoid loop starvation.*/
-    for (r = 0; r < 8 && !uv__queue_empty(&loop->pending_queue); r++)
+    for (r = 0; r < 8 && !uv__queue_empty(&loop->pending_queue); r++) {
       uv__run_pending(loop);
+      if (lfields->fork_generation != fork_generation)
+        goto next_round;
+    }
 
     uv__metrics_update_idle_time(loop);
 
     uv__run_check(loop);
+    if (lfields->fork_generation != fork_generation)
+      goto next_round;
+
     uv__run_closing_handles(loop);
+    if (lfields->fork_generation != fork_generation)
+      goto next_round;
 
     uv__update_time(loop);
     uv__run_timers(loop);
 
+next_round:
     r = !loop->stop_flag && uv__loop_alive(loop);
   }
 
@@ -908,15 +938,39 @@ static void uv__run_pending(uv_loop_t* loop) {
   struct uv__queue* q;
   struct uv__queue pq;
   uv__io_t* w;
+#ifdef HAVE_LIBCAT
+  uv__loop_internal_fields_t* lfields;
+  struct uv__fork_queue_s fq;
+  uint64_t fork_generation;
+
+  lfields = uv__get_internal_fields(loop);
+  fork_generation = lfields->fork_generation;
+#endif
 
   uv__queue_move(&loop->pending_queue, &pq);
+#ifdef HAVE_LIBCAT
+  fq.queue = &pq;
+  fq.prev = lfields->pending_io_queues;
+  lfields->pending_io_queues = &fq;
+#endif
 
   while (!uv__queue_empty(&pq)) {
     q = uv__queue_head(&pq);
     uv__queue_remove(q);
     w = uv__queue_data(q, uv__io_t, pending_queue);
     uv__io_cb(loop, w, POLLOUT);
+#ifdef HAVE_LIBCAT
+    if (lfields->fork_generation != fork_generation)
+      break;
+#endif
   }
+#ifdef HAVE_LIBCAT
+  if (lfields->pending_io_queues == &fq)
+    lfields->pending_io_queues = fq.prev;
+  if (lfields->fork_generation == fork_generation &&
+      !uv__queue_empty(&lfields->process_reaped_queue))
+    uv__wait_children(loop);
+#endif
 }
 
 

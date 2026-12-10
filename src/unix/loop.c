@@ -40,6 +40,9 @@ int uv_loop_init(uv_loop_t* loop) {
   if (lfields == NULL)
     return UV_ENOMEM;
   loop->internal_fields = lfields;
+#ifdef HAVE_LIBCAT
+  uv__queue_init(&lfields->process_reaped_queue);
+#endif
 
   err = uv_mutex_init(&lfields->loop_metrics.lock);
   if (err)
@@ -135,10 +138,48 @@ fail_metrics_mutex_init:
 }
 
 
+#ifdef HAVE_LIBCAT
+static void uv__loop_restore_watcher_queues(
+    struct uv__fork_queue_s** active_queues,
+    struct uv__queue* handles) {
+  struct uv__fork_queue_s* fq;
+  struct uv__queue* q;
+
+  for (fq = *active_queues; fq != NULL; fq = fq->prev) {
+    while (!uv__queue_empty(fq->queue)) {
+      q = uv__queue_head(fq->queue);
+      uv__queue_remove(q);
+      uv__queue_insert_tail(handles, q);
+    }
+  }
+  *active_queues = NULL;
+}
+#endif
+
+
 int uv_loop_fork(uv_loop_t* loop) {
   int err;
   unsigned int i;
   uv__io_t* w;
+#ifdef HAVE_LIBCAT
+  uv__loop_internal_fields_t* lfields;
+
+  lfields = uv__get_internal_fields(loop);
+  lfields->fork_generation++;
+  loop->flags &= ~UV_LOOP_REAP_CHILDREN;
+
+  uv__timer_fork(loop);
+  uv__loop_restore_watcher_queues(&lfields->prepare_io_queues,
+                                  &loop->prepare_handles);
+  uv__loop_restore_watcher_queues(&lfields->check_io_queues,
+                                  &loop->check_handles);
+  uv__loop_restore_watcher_queues(&lfields->idle_io_queues,
+                                  &loop->idle_handles);
+  uv__loop_restore_watcher_queues(&lfields->pending_io_queues,
+                                  &loop->pending_queue);
+  uv__loop_restore_watcher_queues(&lfields->process_wait_queues,
+                                  &lfields->process_reaped_queue);
+#endif
 
   err = uv__io_fork(loop);
   if (err)

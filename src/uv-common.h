@@ -273,6 +273,9 @@ uv_dirent_type_t uv__fs_get_dirent_type(uv__dirent_t* dent);
 int uv__next_timeout(const uv_loop_t* loop);
 void uv__run_timers(uv_loop_t* loop);
 void uv__timer_close(uv_timer_t* handle);
+#if defined(HAVE_LIBCAT) && !defined(_WIN32)
+void uv__timer_fork(uv_loop_t* loop);
+#endif
 
 void uv__process_title_cleanup(void);
 void uv__signal_cleanup(void);
@@ -465,10 +468,30 @@ struct uv__iou {
 };
 #endif  /* __linux__ */
 
+#ifdef HAVE_LIBCAT
+struct uv__fork_queue_s {
+  struct uv__queue* queue;
+  struct uv__fork_queue_s* prev;
+};
+#endif
+
 struct uv__loop_internal_fields_s {
   unsigned int flags;
   uv__loop_metrics_t loop_metrics;
   int current_timeout;
+#ifdef HAVE_LIBCAT
+  uint64_t fork_generation;
+  struct uv__fork_queue_s* async_io_queues;
+# ifndef _WIN32
+  struct uv__queue process_reaped_queue;
+  struct uv__fork_queue_s* timer_ready_queues;
+  struct uv__fork_queue_s* pending_io_queues;
+  struct uv__fork_queue_s* prepare_io_queues;
+  struct uv__fork_queue_s* check_io_queues;
+  struct uv__fork_queue_s* idle_io_queues;
+  struct uv__fork_queue_s* process_wait_queues;
+# endif
+#endif
 #ifdef __linux__
   struct uv__iou ctl;
   struct uv__iou iou;
