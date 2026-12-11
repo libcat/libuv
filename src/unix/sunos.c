@@ -281,6 +281,21 @@ void uv__io_poll(uv_loop_t* loop, int timeout) {
     assert(loop->watchers != NULL);
     loop->watchers[loop->nwatchers] = (void*) events;
     loop->watchers[loop->nwatchers + 1] = (void*) (uintptr_t) nfds;
+#ifdef HAVE_LIBCAT
+    /* Event ports dissociates returned descriptors before callbacks run, so
+     * queue active watchers now in case a callback suspends this frame.
+     */
+    for (i = 0; i < nfds; i++) {
+      fd = events[i].portev_object;
+      if (fd == -1)
+        continue;
+      assert(fd >= 0);
+      assert((unsigned) fd < loop->nwatchers);
+      w = loop->watchers[fd];
+      if (w != NULL && w->pevents != 0 && uv__queue_empty(&w->watcher_queue))
+        uv__queue_insert_tail(&loop->watcher_queue, &w->watcher_queue);
+    }
+#endif
     for (i = 0; i < nfds; i++) {
       pe = events + i;
       fd = pe->portev_object;
