@@ -533,7 +533,7 @@ static void uv__spawn_init_can_use_setsid(void) {
 #endif
 
 
-#if defined(__linux__) && !defined(__ANDROID__)
+#if defined(__linux__) && !defined(__ANDROID__) && !defined(__SANITIZE_THREAD__)
 static int uv__spawn_probe_clone_vm(void* arg) {
   (void) arg;
   posix_spawn_works = 1;
@@ -551,6 +551,7 @@ static void uv__spawn_init_posix_spawn(void) {
 #if !defined(__linux__) && !defined(_AIX) && !defined(__PASE__)
   posix_spawn_works = 1;
 #elif !defined(__ANDROID__)
+#if !defined(__SANITIZE_THREAD__)
 #if defined(__linux__)
   /* Only used once (guarded by uv_once), while the parent is suspended. */
   static long stack[2048];
@@ -561,6 +562,7 @@ static void uv__spawn_init_posix_spawn(void) {
   pid_t r;
   int options;
   int status;
+#endif
 #if defined(__GLIBC__) && !defined(__UCLIBC__)
   const char* version;
 
@@ -573,6 +575,12 @@ static void uv__spawn_init_posix_spawn(void) {
     return;
 #endif
 
+#if defined(__SANITIZE_THREAD__)
+  /* ThreadSanitizer treats clone() without CLONE_THREAD as fork() and
+   * corrupts the parent thread state when CLONE_VM is set. Skip the probe
+   * and use the ThreadSanitizer posix_spawn() interceptor */
+  posix_spawn_works = 1;
+#else
   /* Probe whether vfork()/clone(CLONE_VM) correctly shares the address space,
    * i.e. a write by the child before it exits is visible to the parent once
    * it resumes. On QEMU and WSL1, CLONE_VM is broken, resulting in glibc
@@ -608,6 +616,7 @@ static void uv__spawn_init_posix_spawn(void) {
     do
       r = waitpid(pid, &status, options);
     while (r == -1 && errno == EINTR);
+#endif
 #endif
 
   /* Try to locate all new functions at runtime.
