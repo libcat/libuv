@@ -166,6 +166,9 @@ uint64_t uv_hrtime(void) {
 void uv_close(uv_handle_t* handle, uv_close_cb close_cb) {
   assert(!uv__is_closing(handle));
 
+  if (handle->type == UV_SIGNAL)
+    uv__signal_close((uv_signal_t*) handle);
+
   handle->flags |= UV_HANDLE_CLOSING;
   handle->close_cb = close_cb;
 
@@ -234,7 +237,6 @@ void uv_close(uv_handle_t* handle, uv_close_cb close_cb) {
     return;
 
   case UV_SIGNAL:
-    uv__signal_close((uv_signal_t*) handle);
     break;
 
   default:

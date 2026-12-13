@@ -606,12 +606,12 @@ static int uv__signal_start(uv_signal_t* handle,
   if (oneshot)
     handle->flags |= UV_SIGNAL_ONE_SHOT;
 
+  handle->signal_cb = signal_cb;
+  uv__handle_start(handle);
+
   RB_INSERT(uv__signal_tree_s, &uv__signal_tree, handle);
 
   uv__signal_unlock_and_unblock(&saved_sigmask);
-
-  handle->signal_cb = signal_cb;
-  uv__handle_start(handle);
 
   return 0;
 }
